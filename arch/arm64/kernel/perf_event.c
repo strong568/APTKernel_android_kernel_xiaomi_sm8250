@@ -1151,10 +1151,10 @@ static void armv8pmu_idle_update(struct arm_pmu *cpu_pmu)
 	if (__this_cpu_read(perf_event_is_hotplugging))
 		return;
 
-	hw_events = this_cpu_ptr(cpu_pmu->hw_events);
-
-	if (!hw_events)
+	if (!cpu_pmu->hw_events)
 		return;
+
+	hw_events = this_cpu_ptr(cpu_pmu->hw_events);
 
 	for (idx = 0; idx < cpu_pmu->num_events; ++idx) {
 
@@ -1163,7 +1163,7 @@ static void armv8pmu_idle_update(struct arm_pmu *cpu_pmu)
 
 		event = hw_events->events[idx];
 
-		if (!event || !event->attr.exclude_idle ||
+		if (IS_ERR_OR_NULL(event) || !event->attr.exclude_idle ||
 				event->state != PERF_EVENT_STATE_ACTIVE)
 			continue;
 
