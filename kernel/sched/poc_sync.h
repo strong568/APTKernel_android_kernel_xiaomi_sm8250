@@ -126,18 +126,14 @@ static inline void poc_sync_resolve(struct task_struct *t, u64 ran)
 }
 
 /* @p is going to sleep */
-static inline void poc_sync_note_sleep(struct rq *rq, struct task_struct *p)
+static inline void poc_sync_note_sleep(struct task_struct *p)
 {
-	struct sched_entity *se = &p->se;
-	u64 exec = se->sum_exec_runtime;
+	u64 ran = p->poc_sync.mark - 1;
 
 	if (!p->poc_sync.mark)
 		return;
-	/* read-only: leave update_curr() to whoever else needs it */
-	if (cfs_rq_of(se)->curr == se) {
-		s64 delta = (s64)(rq_clock_task(rq) - se->exec_start);
-
-		exec += delta > 0 ? delta : 0;
-	}
-	poc_sync_resolve(p, exec - (p->poc_sync.mark - 1));
+	/* still on this CPU: mark - 1 is a start time, see poc_sync_flip() */
+	if (p == current)
+		ran = local_clock() - ran;
+	poc_sync_resolve(p, ran);
 }

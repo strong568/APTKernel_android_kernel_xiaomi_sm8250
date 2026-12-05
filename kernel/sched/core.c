@@ -4380,6 +4380,9 @@ static void __sched notrace __schedule(bool preempt)
 		update_task_ravg(next, rq, PICK_NEXT_TASK, wallclock, 0);
 		rq->nr_switches++;
 		rq->curr = next;
+#ifdef CONFIG_SCHED_POC_SELECTOR
+		poc_sync_note_switch(prev, next);
+#endif
 		/*
 		 * The membarrier system call requires each architecture
 		 * to have a full memory barrier after updating

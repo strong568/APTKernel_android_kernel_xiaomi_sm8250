@@ -57,7 +57,7 @@
 #define SCHED_POC_SELECTOR_AUTHOR   "Masahito Suzuki"
 #define SCHED_POC_SELECTOR_PROGNAME "Piece-Of-Cake (POC) CPU Selector"
 
-#define SCHED_POC_SELECTOR_VERSION  "3.0.0"
+#define SCHED_POC_SELECTOR_VERSION  "3.0.2"
 
 /**************************************************************
  * Static keys:
@@ -94,7 +94,7 @@ static bool poc_selector_skip;
  * greedy_search=0, Level 5/6 is gated by nr_idle_scan (SIS_UTIL):
  * when LLC utilization exceeds ~85%, broader SMT search is skipped.
  */
-DEFINE_STATIC_KEY_TRUE(sched_poc_smt_fallback);
+DEFINE_STATIC_KEY_FALSE(sched_poc_smt_fallback);
 
 /*
  * SMT consecutive layout: sched_poc_smt_consecutive
@@ -142,7 +142,7 @@ DEFINE_STATIC_KEY_TRUE(sched_poc_smt_uniform);
  * Level 1p.  An idle target core was already taken by Level 1t.
  * Default: disabled.
  */
-DEFINE_STATIC_KEY_TRUE(sched_poc_target_sticky);
+DEFINE_STATIC_KEY_FALSE(sched_poc_target_sticky);
 
 /*
  * Greedy search: sched_poc_greedy_search
@@ -252,7 +252,7 @@ enum poc_level {
 
 #define POC_SMT_LEVEL_OFFSET (POC_LV5 - POC_LV2)
 
-DEFINE_STATIC_KEY_TRUE(sched_poc_count_enabled);
+DEFINE_STATIC_KEY_FALSE(sched_poc_count_enabled);
 
 static DEFINE_PER_CPU(unsigned long[POC_NR_LEVELS], poc_debug_cnt);
 
@@ -587,30 +587,24 @@ static noinline void poc_aggregate_pull(struct sched_domain_shared *sd_share)
 	unsigned int head = 0, tail = 0;
 	u8 ring[64];
 	u64 busy = 0;
-	int i;
+	u64 s;
 
-	for (i = 0; i < 8; i++) {
-		unsigned int s;
+	s = (u64)atomic64_xchg(&sd_share->poc_pending, 0);
+	if (s)
+		busy = (u64)atomic64_read(&sd_share->poc_busy_mask);
+	while (s) {
+		int b = __ffs64(s);
+		int cpu = base + b;
 
-		if (!atomic_read(&sd_share->poc_pending[i]))
+		s &= s - 1;
+		if (cpu >= nr_cpu_ids || !cpu_online(cpu))
 			continue;
-		s = (unsigned int)atomic_xchg(&sd_share->poc_pending[i], 0);
-		if (!head)
-			busy = (u64)atomic64_read(&sd_share->poc_busy_mask);
-		while (s) {
-			int b = (i * 8) + __ffs(s);
-			int cpu = base + b;
-
-			s &= s - 1;
-			if (cpu >= nr_cpu_ids || !cpu_online(cpu))
-				continue;
-			prefetch(&cpu_rq(cpu)->poc_busy_bit);
-			ring[head++] = b;
-			if (head - tail > budget) {
-				b = ring[tail++];
-				busy &= ~(1ULL << b);
-				busy |= READ_ONCE(cpu_rq(base + b)->poc_busy_bit);
-			}
+		prefetch(&cpu_rq(cpu)->poc_busy_bit);
+		ring[head++] = b;
+		if (head - tail > budget) {
+			b = ring[tail++];
+			busy &= ~(1ULL << b);
+			busy |= READ_ONCE(cpu_rq(base + b)->poc_busy_bit);
 		}
 	}
 	if (!head)
@@ -628,12 +622,7 @@ static noinline void poc_aggregate_pull(struct sched_domain_shared *sd_share)
 /* nothing pending is the common case: check without a stack frame */
 void poc_aggregate(struct sched_domain_shared *sd_share)
 {
-	unsigned int any = 0;
-	int i;
-
-	for (i = 0; i < 8; i++)
-		any |= (unsigned int)atomic_read(&sd_share->poc_pending[i]);
-	if (any)
+	if (atomic64_read(&sd_share->poc_pending))
 		poc_aggregate_pull(sd_share);
 }
 /*
@@ -680,7 +669,15 @@ void __set_cpu_idle_state_poc(int cpu, int state)
 		rcu_read_unlock();
 		return;
 	}
-	atomic_or(1 << (bit & 7), &sd_share->poc_pending[bit >> 3]);
+	/*
+	 * poc_aggregate_pull() reads rq->poc_busy_bit after its fully
+	 * ordered xchg took this bit, but atomic64_or() alone is not ordered
+	 * after the store above: on a weakly ordered CPU the bit could be
+	 * seen first and the stale state be pulled into the busy mask.
+	 * Costs nothing on x86.
+	 */
+	smp_wmb();
+	atomic64_or(1ULL << bit, &sd_share->poc_pending);
 	rcu_read_unlock();
 }
 /**************************************************************
@@ -907,8 +904,8 @@ static __always_inline void poc_commit_selection(int cpu,
 		 * still-idle local bit and undoes the commit before the wakee
 		 * gets to run, letting the rest of the burst stack on it.
 		 */
-		if (atomic_read(&sd_share->poc_pending[bit >> 3]) & (1 << (bit & 7)))
-			atomic_and(~(1 << (bit & 7)), &sd_share->poc_pending[bit >> 3]);
+		if (atomic64_read(&sd_share->poc_pending) & (1ULL << bit))
+			atomic64_andnot(1ULL << bit, &sd_share->poc_pending);
 		smp_mb__after_atomic();
 		WRITE_ONCE(cpu_rq(cpu)->poc_idle_committed, 1);
 	}
@@ -928,7 +925,8 @@ void poc_commit_cpu(int cpu)
 {
 	struct sched_domain_shared *sd_share;
 
-	sd_share = rcu_dereference(per_cpu(sd_llc_shared, cpu));
+	sd_share = rcu_dereference_check(per_cpu(sd_llc_shared, cpu),
+					 rcu_read_lock_any_held());
 	if (sd_share && sd_share->poc_fast_eligible)
 		poc_commit_selection(cpu, sd_share);
 }
@@ -1290,11 +1288,7 @@ void poc_sd_shared_init(struct sched_domain *sd, int sd_id)
 			}
 			atomic64_set(&sd->shared->poc_busy_mask, busy);
 		}
-		{
-			int pi;
-			for (pi = 0; pi < 8; pi++)
-				atomic_set(&sd->shared->poc_pending[pi], 0);
-		}
+		atomic64_set(&sd->shared->poc_pending, 0);
 	}
 
 #ifdef CONFIG_SCHED_SMT
@@ -1515,11 +1509,7 @@ static void poc_rebuild_all_llcs_busy(void)
 			members &= members - 1;
 		}
 		atomic64_set(&sd_share->poc_busy_mask, busy);
-		{
-			int pi;
-			for (pi = 0; pi < 8; pi++)
-				atomic_set(&sd_share->poc_pending[pi], 0);
-		}
+		atomic64_set(&sd_share->poc_pending, 0);
 		rcu_read_unlock();
 	}
 }
@@ -2102,26 +2092,16 @@ late_initcall(sched_poc_status_init);
  * WF_SYNC honesty: wakeup-time hooks, called from fair.c:
  */
 
-/* current's own CPU time now, without the rq lock */
-static inline u64 poc_curr_exec(struct rq *rq)
-{
-	struct sched_entity *se = &current->se;
-	u64 now = READ_ONCE(rq->clock_task) + (local_clock() - READ_ONCE(rq->clock));
-	s64 delta = (s64)(now - se->exec_start);
-
-	return se->sum_exec_runtime + (delta > 0 ? delta : 0);
-}
-
 /*
  * current issues a WF_SYNC wake.  A pending one less than POC_SYNC_LIE_NS
  * ago can still be kept by sleeping soon: this wake joins it, and both
  * are resolved together by the earlier mark.  An older one is a lie
  * already, as current has not slept; this wake then starts a new mark.
  */
-static inline void poc_sync_note_wake(struct rq *rq)
+static inline void poc_sync_note_wake(void)
 {
 	struct poc_sync *ps = &current->poc_sync;
-	u64 now = poc_curr_exec(rq);
+	u64 now = local_clock();
 
 	if (ps->mark) {
 		if (now - (ps->mark - 1) <= POC_SYNC_LIE_NS) {
@@ -2180,7 +2160,8 @@ static __always_inline int poc_select_idle_sibling(struct task_struct *p,
 						   int recent)
 {
 	struct sched_domain_shared *sd_share =
-		rcu_dereference(per_cpu(sd_llc_shared, target));
+		rcu_dereference_check(per_cpu(sd_llc_shared, target),
+				      rcu_read_lock_any_held());
 
 	if (static_branch_likely(&poc_selector_active)
 			&& !sched_asym_cpucap_active()
@@ -2216,13 +2197,12 @@ static __always_inline int poc_last_resort(int prev, int target)
 /* the fast path of select_task_rq_fair() with POC active */
 static int poc_select_wake_cpu(struct task_struct *p, int prev, int target, int sync)
 {
-	int cpu = smp_processor_id();
 	bool learn = sync && in_task() && current->sched_class == &fair_sched_class;
 	u8 verdict = POC_SYNC_NO;
 	int new_cpu;
 
 	if (learn) {
-		poc_sync_note_wake(cpu_rq(cpu));
+		poc_sync_note_wake();
 		__this_cpu_write(poc_sync_noted, p);
 		verdict = poc_sync_decide(p, prev, target);
 	}
@@ -2265,7 +2245,7 @@ static bool poc_sync_wakee_waits(struct rq *rq, struct task_struct *curr,
 	    !static_branch_likely(&poc_selector_active))
 		return false;
 	if (__this_cpu_read(poc_sync_noted) != p)
-		poc_sync_note_wake(rq);
+		poc_sync_note_wake();
 	__this_cpu_write(poc_sync_noted, NULL);
 	if (static_branch_likely(&sched_poc_waker_yield) &&
 	    poc_sync_waker_trusted(curr) &&
