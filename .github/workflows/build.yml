@@ -61,7 +61,7 @@ env:
 
 jobs:
   build-kernel:
-    name: Build ${{ github.event.inputs.device || 'munch' }} | KSU:${{ github.event.inputs.ksu || 'ksu' }} (${{ github.event.inputs.ksu_variant || 'hyperSU' }}) | OS:${{ github.event.inputs.target_os || 'miui' }}
+    name: Build ${{ github.event.inputs.device || 'munch' }} | KSU:${{ github.event.inputs.ksu || 'both' }} (${{ github.event.inputs.ksu_variant || 'hyperSU' }}) | OS:${{ github.event.inputs.target_os || 'miui' }}
     runs-on: ubuntu-22.04
 
     permissions:
@@ -163,7 +163,7 @@ jobs:
           export CCACHE_EXEC=$(which ccache)
             
           DEVICE="${{ github.event.inputs.device || 'munch' }}"
-          KSU="${{ github.event.inputs.ksu || 'ksu' }}"
+          KSU="${{ github.event.inputs.ksu || 'both' }}"
           KSU_VARIANT="${{ github.event.inputs.ksu_variant || 'hyperSU' }}"
           TARGET_OS="${{ github.event.inputs.target_os || 'miui' }}"
 
@@ -208,30 +208,8 @@ jobs:
             ./build_kernel.sh $ARGS
           done
 
-      - name: Download KSU Manager APK from Release
-        if: ${{ (github.event.inputs.ksu || 'ksu') != 'noksu' }}
+      - name: Download All 4 KSU Manager APKs from Releases
         run: |
-          KSU_VARIANT="${{ github.event.inputs.ksu_variant || 'hyperSU' }}"
-
-          case "$KSU_VARIANT" in
-            hyperSU)
-              KSU_REPO="HyperSU-Team/HyperSU"
-              FALLBACK_REPO=""
-              ;;
-            sukisu-nova)
-              KSU_REPO="SukiSU-Nova/SukiSU-Nova"
-              FALLBACK_REPO=""
-              ;;
-            KirinNova-SukiSU-Nova)
-              KSU_REPO="KirinNova/SukiSU-Nova"
-              FALLBACK_REPO="SukiSU-Nova/SukiSU-Nova"
-              ;;
-            finaSU)
-              KSU_REPO="LyraVoid/FinaSU"
-              FALLBACK_REPO=""
-              ;;
-          esac
-
           fetch_apk_url() {
             local repo="$1"
             local url=""
@@ -247,19 +225,27 @@ jobs:
             echo "$url"
           }
 
-          APK_URL=$(fetch_apk_url "$KSU_REPO")
-          if [ -z "$APK_URL" ] && [ -n "$FALLBACK_REPO" ]; then
-            echo "::warning::No APK release found in $KSU_REPO, falling back to $FALLBACK_REPO"
-            APK_URL=$(fetch_apk_url "$FALLBACK_REPO")
-          fi
+          MANAGERS=(
+            "HyperSU:HyperSU-Team/HyperSU"
+            "SukiSU-Nova:SukiSU-Nova/SukiSU-Nova"
+            "KirinNova-SukiSU-Nova:KirinNova/SukiSU-Nova"
+            "FinaSU:LyraVoid/FinaSU"
+          )
 
-          if [ -n "$APK_URL" ]; then
-            APK_NAME=$(basename "$APK_URL")
-            echo "Downloading KSU Manager: $APK_URL -> $APK_NAME"
-            curl -fLSs --retry 3 -o "$APK_NAME" "$APK_URL"
-          else
-            echo "::warning::Could not find any KSU Manager APK in releases for $KSU_VARIANT"
-          fi
+          for entry in "${MANAGERS[@]}"; do
+            PREFIX="${entry%%:*}"
+            REPO="${entry#*:}"
+            APK_URL=$(fetch_apk_url "$REPO")
+
+            if [ -n "$APK_URL" ]; then
+              RAW_NAME=$(basename "$APK_URL")
+              OUT_NAME="${PREFIX}-${RAW_NAME}"
+              echo "Downloading ${PREFIX} Manager: $APK_URL -> $OUT_NAME"
+              curl -fLSs --retry 3 -o "$OUT_NAME" "$APK_URL" || echo "::warning::Failed to download $APK_URL"
+            else
+              echo "::warning::No APK release found in $REPO ($PREFIX)"
+            fi
+          done
 
       - name: Verify KERNEL_SECURITY_CHECK in generated .config
         if: always()
@@ -283,7 +269,7 @@ jobs:
           echo "=== Post-Build Ccache Stats ==="
           ccache -s
 
-      - name: Upload Flashable ZIP & KSU Manager (Artifact)
+      - name: Upload Flashable ZIP & KSU Managers (Artifact)
         uses: actions/upload-artifact@v4
         with:
           name: DEBUG_APTKernel-${{ github.event.inputs.device || 'munch' }}-${{ github.event.inputs.target_os || 'miui' }}-${{ github.run_id }}
@@ -304,7 +290,7 @@ jobs:
           body: |
             Automatic kernel build.
             - **Device:** ${{ github.event.inputs.device || 'munch' }}
-            - **KernelSU:** ${{ github.event.inputs.ksu || 'ksu' }} (${{ github.event.inputs.ksu_variant || 'hyperSU' }})
+            - **KernelSU:** ${{ github.event.inputs.ksu || 'both' }} (${{ github.event.inputs.ksu_variant || 'hyperSU' }})
             - **Target OS:** ${{ github.event.inputs.target_os || 'miui' }}
           draft: false
           prerelease: false
