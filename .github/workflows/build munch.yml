@@ -23,7 +23,7 @@ on:
       target_os:
         description: 'Target OS (目标系统)'
         required: true
-        default: 'miui'
+        default: 'both'
         type: choice
         options:
           - aosp
