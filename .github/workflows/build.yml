@@ -9,11 +9,12 @@ on:
       device:
         description: 'Target Device Code (设备代号)'
         required: true
-        default: 'alioth'
+        default: 'munch'
         type: choice
         options:
           - alioth
           - lmi
+          - munch
       ksu:
         description: 'Enable KernelSU (HyperSU)'
         required: true
@@ -22,7 +23,7 @@ on:
       target_os:
         description: 'Target OS (目标系统)'
         required: true
-        default: 'miui'
+        default: 'both'
         type: choice
         options:
           - aosp
