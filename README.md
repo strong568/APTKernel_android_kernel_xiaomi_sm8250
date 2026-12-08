@@ -1,5 +1,7 @@
 [中文](./README_zh-CN.md) | English
 
+https://github.com/KirinNova/android_kernel_xiaomi_sm8250/blob/sukisu-nova
+
 # Xiaomi SM8250 Kernel Based on AstideLabs' Branch
 
 ## Warning
