@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       device:
-        description: 'Target Device Code (设备代号)'
+        description: 'Target Device Code'
         required: true
         default: 'munch'
         type: choice
@@ -16,12 +16,16 @@ on:
           - lmi
           - munch
       ksu:
-        description: 'Enable KernelSU (HyperSU)'
+        description: 'KernelSU Option (HyperSU)'
         required: true
-        type: boolean
-        default: true
+        default: 'ksu'
+        type: choice
+        options:
+          - ksu
+          - noksu
+          - both
       target_os:
-        description: 'Target OS (目标系统)'
+        description: 'Target OS'
         required: true
         default: 'both'
         type: choice
@@ -30,7 +34,7 @@ on:
           - miui
           - both
       release:
-        description: 'Publish to GitHub Releases (发布到 Releases)'
+        description: 'Publish to GitHub Releases'
         required: true
         type: boolean
         default: true
@@ -47,7 +51,7 @@ env:
 
 jobs:
   build-kernel:
-    name: Build ${{ github.event.inputs.device || 'alioth' }} | KSU:${{ github.event.inputs.ksu || true }} | OS:${{ github.event.inputs.target_os || 'miui' }}
+    name: Build ${{ github.event.inputs.device || 'munch' }} | KSU:${{ github.event.inputs.ksu || 'ksu' }} | OS:${{ github.event.inputs.target_os || 'miui' }}
     runs-on: ubuntu-22.04
 
     permissions:
@@ -114,9 +118,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ${{ runner.os }}-kernel-ccache-${{ github.event.inputs.device || 'alioth' }}-${{ github.sha }}
+          key: ${{ runner.os }}-kernel-ccache-${{ github.event.inputs.device || 'munch' }}-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-kernel-ccache-${{ github.event.inputs.device || 'alioth' }}-
+            ${{ runner.os }}-kernel-ccache-${{ github.event.inputs.device || 'munch' }}-
             ${{ runner.os }}-kernel-ccache-
 
       - name: Configure ccache & Print Pre-Build Stats
@@ -128,7 +132,7 @@ jobs:
 
       - name: Modify kernel version string (Remove cip/st extra suffix)
         run: |
-          sed -i 's|^EXTRAVERSION =.*|EXTRAVERSION = -Ikun-KirinNova|' Makefile
+          sed -i 's|^EXTRAVERSION =.*|EXTRAVERSION = -Strong-Ikun-KirinNova|' Makefile
             
           find arch/arm64/configs -maxdepth 1 -type f -name "*defconfig" | while read -r file; do
             sed -i '/CONFIG_LOCALVERSION_AUTO/d' "$file"
@@ -148,16 +152,24 @@ jobs:
           export USE_CCACHE=1
           export CCACHE_EXEC=$(which ccache)
             
-          DEVICE="${{ github.event.inputs.device || 'alioth' }}"
-          KSU="${{ github.event.inputs.ksu || 'true' }}"
+          DEVICE="${{ github.event.inputs.device || 'munch' }}"
+          KSU="${{ github.event.inputs.ksu || 'ksu' }}"
           TARGET_OS="${{ github.event.inputs.target_os || 'miui' }}"
-            
-          ARGS="$DEVICE"
-          [ "$KSU" == "true" ] && ARGS="$ARGS ksu"
-          [ "$TARGET_OS" != "both" ] && ARGS="$ARGS $TARGET_OS"
-            
-          echo "Executing command: ./build_kernel.sh $ARGS"
-          ./build_kernel.sh $ARGS
+
+          if [ "$KSU" == "both" ]; then
+            KSU_MODES="ksu noksu"
+          else
+            KSU_MODES="$KSU"
+          fi
+
+          for mode in $KSU_MODES; do
+            ARGS="$DEVICE"
+            [ "$mode" == "ksu" ] && ARGS="$ARGS ksu"
+            [ "$TARGET_OS" != "both" ] && ARGS="$ARGS $TARGET_OS"
+
+            echo "Executing command: ./build_kernel.sh $ARGS"
+            ./build_kernel.sh $ARGS
+          done
 
       - name: Verify KERNEL_SECURITY_CHECK in generated .config
         if: always()
@@ -184,7 +196,7 @@ jobs:
       - name: Upload Flashable ZIP & Modules (Artifact)
         uses: actions/upload-artifact@v4
         with:
-          name: DEBUG_APTKernel-${{ github.event.inputs.device || 'alioth' }}-${{ github.event.inputs.target_os || 'miui' }}-${{ github.run_id }}
+          name: DEBUG_APTKernel-${{ github.event.inputs.device || 'munch' }}-${{ github.event.inputs.target_os || 'miui' }}-${{ github.run_id }}
           path: "*.zip"
           compression-level: 0
 
@@ -193,12 +205,13 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: "*.zip"
-          tag_name: kernel-${{ github.event.inputs.device || 'alioth' }}-${{ github.run_id }}
-          name: "Kernel Build for ${{ github.event.inputs.device || 'alioth' }} (${{ github.event.inputs.target_os || 'miui' }})"
+          tag_name: kernel-${{ github.event.inputs.device || 'munch' }}-${{ github.run_id }}
+          name: "Kernel Build for ${{ github.event.inputs.device || 'munch' }} (${{ github.event.inputs.target_os || 'miui' }})"
           body: |
             Automatic kernel build.
-            - **Device:** ${{ github.event.inputs.device || 'alioth' }}
-            - **KernelSU:** ${{ github.event.inputs.ksu || 'true' }}
+            - **Device:** ${{ github.event.inputs.device || 'munch' }}
+            - **KernelSU:** ${{ github.event.inputs.ksu || 'ksu' }}
             - **Target OS:** ${{ github.event.inputs.target_os || 'miui' }}
           draft: false
           prerelease: false
+          
