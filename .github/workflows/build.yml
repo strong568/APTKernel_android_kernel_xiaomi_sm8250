@@ -3,7 +3,7 @@ name: Build Kernel
 on:
   push:
     branches:
-      - HyperSU
+      - HyperSU-munch
   workflow_dispatch:
     inputs:
       device:
