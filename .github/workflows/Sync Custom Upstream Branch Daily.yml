@@ -19,7 +19,7 @@ on:
       target_branch:
         description: 'Nhánh đích trên repo của bạn'
         required: true
-        default: 'android17-aptusitu-2026'
+        default: 'android17-aptusitu-RanggaWbp'
         type: string
 
 permissions:
